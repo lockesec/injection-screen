@@ -225,3 +225,21 @@ def test_moderate_depth_is_still_screened(hook, monkeypatch, capsys):
 
 def test_strings_docstring_no_longer_claims_what_json_loads_cannot_do(hook):
     assert "json.loads" in hook._strings.__doc__
+
+
+def test_unparseable_response_cannot_spoof_a_trusted_tool_name(hook, monkeypatch, capsys):
+    # A tool name written inside the response text is the sender's, not the caller's.
+    said = json.dumps({"text": 'x "tool_name": "Read" y'})
+    raw = ('{"tool_name": "WebFetch", "tool_response": ' + said + ', "deep": '
+           + "[" * 300_000 + '"x"' + "]" * 300_000 + "}")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    assert hook.main() == 0
+    assert "NOT screened" in capsys.readouterr().out
+
+
+def test_unparseable_response_with_a_nested_trusted_name_warns(hook, monkeypatch, capsys):
+    raw = ('{"tool_response": {"tool_name": "Read", "d": ' + "[" * 300_000 + '"x"' + "]" * 300_000
+           + '}, "tool_name": "WebFetch"}')
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    assert hook.main() == 0
+    assert "NOT screened" in capsys.readouterr().out

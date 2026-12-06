@@ -527,3 +527,39 @@ def test_what_a_walk_skips_is_still_counted(tmp_path):
     (tmp_path / "d" / "pic.png").write_bytes(b"\x89PNG")
     en = surfaces.collect([tmp_path / "d"])
     assert en.skipped_by_suffix == 2 and len(en.files) == 1
+
+
+@pytest.mark.skipif(IS_ROOT, reason="root can read a mode-000 directory")
+def test_preset_with_an_unreadable_claude_dir_is_not_evaluable_not_clean(tmp_path, capsys):
+    write(tmp_path / ".claude" / "agents" / "x.md", "fine\n")
+    (tmp_path / ".claude").chmod(0)
+    try:
+        rc = cli.main(["--preset", "claude-code", "--root", str(tmp_path), "--json"])
+    finally:
+        (tmp_path / ".claude").chmod(0o700)
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "PermissionError" in err and "NOT EVALUABLE" in err, err
+
+
+def test_a_stat_that_is_refused_is_a_drop_with_its_cause(tmp_path, monkeypatch):
+    # the same check without needing a non-root user: stat refuses, as it does under a
+    # directory the caller cannot search
+    real = surfaces.os.stat
+    target = tmp_path / ".claude" / "agents"
+
+    def refuse(p, *a, **k):
+        if str(p).startswith(str(target)):
+            raise PermissionError(13, "Permission denied", str(p))
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(surfaces.os, "stat", refuse)
+    monkeypatch.setattr(surfaces.os.path, "lexists", lambda p: False)
+    en = surfaces.collect([target], absent_is_dropped=False)
+    assert en.files == [] and en.absent == []
+    assert any("PermissionError" in d["reason"] for d in en.dropped), en.dropped
+
+
+def test_a_missing_preset_root_is_still_quiet(tmp_path):
+    en = surfaces.collect([tmp_path / ".claude" / "agents"], absent_is_dropped=False)
+    assert en.dropped == [] and len(en.absent) == 1

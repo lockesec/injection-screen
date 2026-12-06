@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "injection-screen"
-version = "0.1.1"
+version = "0.2.0"
 description = "Provenance-aware first screen for prompt injection in content entering an AI agent's trusted context"
 readme = "README.md"
 license = "Apache-2.0"

@@ -125,14 +125,40 @@ def render(tool: str, findings: list[dict]) -> str:
 _TOOL_NAME = re.compile(r'"tool_name"\s*:\s*"([^"\\]{1,200})"')
 
 
+def _outer_tool_name(raw: str) -> str:
+    """The `tool_name` of the outer object, or "" when it cannot be told from text the sender
+    controls. The text did not parse, so the name is read with a scan: it counts only when
+    exactly one `"tool_name": "..."` appears in the whole input and it sits directly inside the
+    outermost object (brace depth 1, outside any string). A second one, or one nested in the
+    response, could be the sender's own words."""
+    matches = list(_TOOL_NAME.finditer(raw))
+    if len(matches) != 1:
+        return ""
+    depth, i, end, in_str = 0, 0, matches[0].start(), False
+    while i < end:
+        c = raw[i]
+        if in_str:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+        i += 1
+    return matches[0].group(1) if depth == 1 and not in_str else ""
+
+
 def unparseable(raw: str, exc: Exception) -> int:
     """`json.loads` failed for a reason other than malformed JSON (nesting deeper than
     the parser can follow, memory). Nothing in the result was screened, and silence would
     read as "screened, clean". So for an untrusted tool, or when the tool name cannot be
     read from the text (then it may be untrusted), the model is told. A trusted tool's
     result is left alone, as it would be if it parsed."""
-    m = _TOOL_NAME.search(raw)
-    tool = m.group(1) if m else ""
+    tool = _outer_tool_name(raw)
     print(f"[injection-screen] skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
     if tool and not untrusted(tool):
         return 0

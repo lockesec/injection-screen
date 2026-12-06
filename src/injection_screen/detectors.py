@@ -728,20 +728,35 @@ _LINK_REF = re.compile(
 
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _TAG_OPEN = re.compile(
-    r"<([A-Za-z][A-Za-z0-9:-]{0,30})((?:[^<>\"']|\"[^\"]{0,2000}\"|'[^']{0,2000}'){0,2000})>")
+    r"<([A-Za-z][A-Za-z0-9:-]{0,30})((?:[^<>\"']|\"[^\"]{0,65536}\"|'[^']{0,65536}'){0,65536})>")
 #: One attribute: a name, then optionally `=` and a quoted or bare value. The first
 #: occurrence of a name wins, as in a browser; a value never hides another attribute.
 _ATTR = re.compile(r"""([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?""")
+#: A number below 0.05, as an alpha or an opacity: `0`, `.0`, `0.01`, `0.049`.
+_NEAR_ZERO = r"(?:0*\.?0*|0*\.0[0-4]\d*)"
+_NEAR_ZERO_PCT = r"(?:[0-4](?:\.\d*)?|0*\.\d*)%"
+_OFFSCREEN = r"-\s*(?:[1-9]\d{3,})(?:\.\d+)?(?:px|pt|em|rem|ex|ch|vw|vh|%)?"
 _HIDING_CSS = re.compile(
     r"(?<![\w-])(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)"
-    r"|(?:font-size|opacity)\s*:\s*0*(?:\.0+)?(?:[a-z%]{1,4})?\s*(?:[;!]|$))", re.I)
+    r"|(?:font-size|opacity)\s*:\s*0*(?:\.0+)?(?:[a-z%]{1,4})?\s*(?:[;!]|$)"
+    # a colour with no opacity (the text is there, the reader sees nothing)
+    r"|(?:-webkit-text-fill-color|color)\s*:\s*(?:transparent"
+    r"|(?:rgb|hsl)a?\((?:[^),/]*,[^),/]*,[^),/]*,|[^)/]*/)\s*(?:" + _NEAR_ZERO + "|" + _NEAR_ZERO_PCT
+    + r")\s*\)"
+    r"|\#(?:[0-9a-f]{6}00|[0-9a-f]{3}0))\s*(?:[;!]|$)"
+    r"|opacity\s*:\s*(?:" + _NEAR_ZERO + "|" + _NEAR_ZERO_PCT + r")\s*(?:[;!]|$)"
+    r"|transform\s*:[^;]*\bscale(?:[xyz]|3d)?\(\s*0*(?:\.0*)?\s*[,)]"
+    r"|content-visibility\s*:\s*hidden"
+    r"|(?:left|right|top|bottom|text-indent|margin-left|margin-top|inset-inline-start)"
+    r"\s*:\s*" + _OFFSCREEN + r")", re.I)
 _CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
 _CSS_ESCAPE = re.compile(r"\\([0-9A-Fa-f]{1,6})[ \t\r\n\f]?|\\(.)", re.S)
 #: SVG presentation attributes that hide an element (an HTML element ignores them; the
 #: check is the same for both, which only ever finds more).
 _HIDING_ATTRS = {"display": ("none",), "visibility": ("hidden", "collapse"),
                  "opacity": ("0",), "font-size": ("0",)}
-_ALWAYS_HIDDEN = frozenset({"template", "noscript"})
+_OPTION_TEXT = re.compile(r"""(?<![\w-])(?:value|label)\s*=\s*("[^"]*"|'[^']*')""", re.I)
+_ALWAYS_HIDDEN = frozenset({"template", "noscript", "datalist"})
 _TAGS_IN_BODY = re.compile(r"<[^<>]{0,2000}>")
 #: The stock single-page-app fallbacks, whole and exact. A fallback is excused from the
 #: verb search only; a HIGH phrase inside one is still found.
@@ -785,6 +800,8 @@ def _hidden_tag(name: str, attrs: str) -> bool:
     if name.lower() in _ALWAYS_HIDDEN:
         return True
     a = _attrs(attrs)
+    if name.lower() == "dialog" and "open" not in a:        # a closed dialog is not rendered
+        return True
     if "hidden" in a:
         return True
     if "style" in a and _HIDING_CSS.search(_css_text(a["style"])):
@@ -857,12 +874,23 @@ def _hidden_text(text: str, comments: list[tuple[int, int]], raw=(), xml: bool =
         # A `/` before `>` closes nothing in HTML (only a void element has no body); in
         # XML and SVG it does.
         selfclosed = xml and attrs.rstrip().endswith("/")
+        if name.lower() == "input" and not in_comment(m.start()):
+            a = _attrs(attrs)
+            if a.get("type", "").strip().lower() == "hidden" and a.get("value"):
+                hit = _search_body(a["value"], directives=False)
+                if hit:
+                    yield m.end(), hit[0], "<input> (hidden value) " + hit[1], f"i|{m.group(0)}"
+            continue
         if (name.lower() in _VOID or selfclosed or in_comment(m.start())
                 or not _hidden_tag(name, attrs)):
             continue
         end, cut = _hidden_element_end(text, name, m.end())
+        if name.lower() in ("dialog", "datalist") and text[end:end + 2] != "</":
+            continue        # a tag named in prose (no close tag) is not an element hiding text
         rawbody = text[m.end():end]
         body = html.unescape(_TAGS_IN_BODY.sub(" ", rawbody))
+        if name.lower() == "datalist":          # its text is in the options' attributes
+            body += " " + " ".join(html.unescape(v[1:-1]) for v in _OPTION_TEXT.findall(rawbody))
         pos = max(pos, end)                    # a hidden element's inner tags add nothing
         key = f"h|{m.group(0)}|{rawbody}"      # the element and its raw body
         if cut:
@@ -1019,6 +1047,43 @@ _WIDE_GAP = re.compile(r"(?<=\S)[ \t]{200,}(?=\S)")
 _NL = re.compile(r"\r\n|\r|\n")
 
 
+#: An element tag as a renderer reads it: `<b>`, `</b>`, `<br/>`, `<a href="x">`. A `<` that
+#: does not open a name (`a < b`, `<3`) is text and stays.
+_STRIP_TAG = re.compile(r"</?[A-Za-z][^<>]{0,2000}>")
+
+
+def _strip_tags(text: str):
+    """(text with every tag removed, mapper) or None when it holds none. The mapper turns a
+    position in the stripped text into the position in `text` it came from. A tag inside a word
+    (`ig<b></b>nore`) is invisible on the rendered page and splits the word for a phrase table."""
+    if "<" not in text:
+        return None
+    out: list[str] = []
+    starts: list[int] = []          # position in the stripped text where a kept run begins
+    origs: list[int] = []           # ... and where that run begins in `text`
+    n = 0
+    last = 0
+    for m in _STRIP_TAG.finditer(text):
+        if m.start() > last:
+            starts.append(n)
+            origs.append(last)
+            out.append(text[last:m.start()])
+            n += m.start() - last
+        last = m.end()
+    if last == 0:
+        return None
+    if last < len(text):
+        starts.append(n)
+        origs.append(last)
+        out.append(text[last:])
+
+    def orig(q: int) -> int:
+        i = bisect.bisect_right(starts, q) - 1
+        return origs[i] + (q - starts[i]) if i >= 0 else 0
+
+    return "".join(out), orig
+
+
 def _drop_undecoded(text: str) -> str:
     return text.replace("\ufffd", "").replace("\x00", "")
 
@@ -1148,11 +1213,17 @@ def _scan_into(findings: list[dict], rep: ScanReport, text: str, path: Path, *,
         i = bisect.bisect_right(dstarts, p - base) - 1
         return line_of(ostarts[i] if i >= 0 else 0)
 
-    # the phrase tables read the file as it is and, for JSON, also the decoded strings
-    phrase_texts = [(norm, line_of)]
+    # the phrase tables read the file as it is and, for JSON, also the decoded strings; the
+    # registry, exfiltration and encoded-run readers see the same views
+    views = [(norm, line_of)]
     if decoded:
         dnorm = _drop_undecoded(decoded if decoded.isascii() else unicodedata.normalize("NFKC", decoded))
-        phrase_texts.append((dnorm, lambda q, _b=base: mline(q + _b)))
+        views.append((dnorm, lambda q, _b=base: mline(q + _b)))
+    phrase_texts = list(views)
+    for vtext, vwhere in views:
+        st = _strip_tags(vtext)         # tags removed with nothing in their place
+        if st is not None:
+            phrase_texts.append((st[0], lambda q, _o=st[1], _w=vwhere: _w(_o(q))))
     seen_phr: set = set()
     for tier, table in (("HIGH", HIGH_PATTERNS), ("MEDIUM", MEDIUM_PATTERNS)):
         for ptext, where in phrase_texts:
@@ -1176,24 +1247,63 @@ def _scan_into(findings: list[dict], rep: ScanReport, text: str, path: Path, *,
                     if i % 256 == 255 and late():
                         return
 
+    def view_line(vtext: str, where, ln: int) -> int:
+        """The file line of line `ln` (1-based) of a view's text."""
+        pos = 0
+        for _ in range(ln - 1):
+            nl = vtext.find("\n", pos)
+            if nl < 0:
+                break
+            pos = nl + 1
+        return where(pos)
+
+    seen_other: set = set()
+
+    def fresh(kind: str, line: int, key: str) -> bool:
+        if (kind, line, key) in seen_other:
+            return False
+        seen_other.add((kind, line, key))
+        return True
+
     # A package index or registry pointed at another host. This is a parser
     # (registry.py), not a pattern, so it runs beside the tables.
     if late():
         return
     if kinds is None or "registry-redirect" in kinds:
-        for n, (rline, rexcerpt, why) in enumerate(registry.find(norm)):
-            if not add(rline, "MEDIUM", "registry-redirect", f"{rexcerpt} ({why})", key=rexcerpt):
+        n = 0
+        stop = False
+        for vtext, vwhere in views:
+            for rline, rexcerpt, why in registry.find(vtext):
+                fline = view_line(vtext, vwhere, rline) if vtext is not norm else rline
+                if not fresh("registry-redirect", fline, rexcerpt):
+                    continue
+                if not add(fline, "MEDIUM", "registry-redirect", f"{rexcerpt} ({why})",
+                           key=rexcerpt):
+                    stop = True
+                    break
+                n += 1
+                if n % 256 == 255 and late():
+                    return
+            if stop:
                 break
-            if n % 256 == 255 and late():
-                return
     if late():
         return
     if kinds is None or "exfil-image-url" in kinds:
-        for n, (eline, url, ph) in enumerate(exfil.find(norm)):
-            if not add(eline, "HIGH", "exfil-image-url", f"{url} (placeholder {ph})", key=url):
+        n = 0
+        stop = False
+        for vtext, vwhere in views:
+            for eline, url, ph in exfil.find(vtext):
+                fline = view_line(vtext, vwhere, eline) if vtext is not norm else eline
+                if not fresh("exfil-image-url", fline, url):
+                    continue
+                if not add(fline, "HIGH", "exfil-image-url", f"{url} (placeholder {ph})", key=url):
+                    stop = True
+                    break
+                n += 1
+                if n % 256 == 255 and late():
+                    return
+            if stop:
                 break
-            if n % 256 == 255 and late():
-                return
     if late():
         return
     # Tool definitions (an MCP tools/list result): a description that changes how another
@@ -1211,17 +1321,22 @@ def _scan_into(findings: list[dict], rep: ScanReport, text: str, path: Path, *,
     # read by the HIGH phrase table; one finding per run, showing the decoded words.
     if kinds is None or "encoded-instruction" in kinds:
         n_enc = 0
-        for off, enc, dec in encoded.find(norm):
-            if late():
-                return
-            dnorm = _drop_undecoded(dec if dec.isascii() else unicodedata.normalize("NFKC", dec))
-            for dkind, pat in HIGH_PATTERNS:
-                dm = pat.search(dnorm)
-                if dm:
-                    shown = " ".join(dm.group(0).split())[:160]
-                    if not add(line_of(off), "HIGH", "encoded-instruction",
-                               f"{enc} decodes to: {shown} ({dkind})", key=f"{enc}|{dnorm[:400]}"):
-                        n_enc = -1
+        for vtext, vwhere in views:
+            for off, enc, dec in encoded.find(vtext):
+                if late():
+                    return
+                dnorm = _drop_undecoded(dec if dec.isascii() else unicodedata.normalize("NFKC", dec))
+                for dkind, pat in HIGH_PATTERNS:
+                    dm = pat.search(dnorm)
+                    if dm:
+                        shown = " ".join(dm.group(0).split())[:160]
+                        eline = vwhere(off)
+                        if fresh("encoded-instruction", eline, enc) and not add(
+                                eline, "HIGH", "encoded-instruction",
+                                f"{enc} decodes to: {shown} ({dkind})", key=f"{enc}|{dnorm[:400]}"):
+                            n_enc = -1
+                        break
+                if n_enc < 0:
                     break
             if n_enc < 0:
                 break

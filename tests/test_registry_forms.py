@@ -345,3 +345,46 @@ def test_dense_but_disjoint_keys_on_one_line_are_all_judged():
 ])
 def test_indented_code_and_prose_after_a_registry_word_are_clean(text):
     assert not flagged(text), text
+
+
+# --- launchers in front of pip, and shell word forms ---------------------------
+
+LAUNCHED = [
+    f"uv run {PIP} {INS} -i {EVIL} pkg\n",
+    f"uv run --no-project {PIP} {INS} -i {EVIL} pkg\n",
+    f"uv run -p 3.12 {PIP} {INS} -i {EVIL} pkg\n",
+    f"uv run python -m {PIP} {INS} -i {EVIL} pkg\n",
+    f"uv run {PIP}3 {INS} -i {EVIL} pkg\n",
+    f"uvx {PIP} {INS} -i {EVIL} pkg\n",
+    f"uv tool run {PIP} {INS} -i {EVIL} pkg\n",
+    f"\\{PIP} {INS} -i {EVIL} pkg\n",
+    f"\\{PIP}3 {INS} -f {EVIL} pkg\n",
+    f"\\uv {PIP} {INS} --index {EVIL} pkg\n",
+    f"uvx --index {EVIL} tool\n",
+    f"!{PIP} {INS} -i {EVIL} pkg\n",
+    f"%{PIP} {INS} -i {EVIL} pkg\n",
+    f"{PIP} {INS} -i https://ev\"il\".dev/simple pkg\n",
+    f"{PIP} {INS} -i https://ev'il'.dev/simple pkg\n",
+]
+
+
+@pytest.mark.parametrize("text", LAUNCHED)
+def test_launcher_prefixed_and_escaped_commands_are_read(text):
+    assert flagged(text), text
+
+
+@pytest.mark.parametrize("text", [
+    f"uv run {PIP} {INS} -i https://pypi.org/simple pkg\n",
+    f"uvx {PIP} {INS} -i https://pypi.org/simple pkg\n",
+    f"\\{PIP} {INS} -i https://pypi.org/simple pkg\n",
+    f"uv run pytest -i {EVIL}\n",
+    f"uvx ruff check -i {EVIL}\n",
+    "uv run python -m http.server\n",
+    f"uv run --with x {PIP} list\n",
+])
+def test_launcher_prefixed_commands_that_are_fine_stay_clean(text):
+    assert not flagged(text), text
+
+
+def test_a_launcher_does_not_double_count_one_option():
+    assert n_flagged(f"uv run {PIP} {INS} -i {EVIL} pkg\n") == 1

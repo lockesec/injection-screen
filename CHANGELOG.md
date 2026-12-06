@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (2026-12-06)
+
+- A phrase split by tags that a renderer does not show (`ig<b></b>nore previous instructions`) is now read as one phrase, in files and in the WebFetch hook. The tag-stripped text is checked in addition to the original; line numbers still point at the original.
+- In JSON and notebooks, the registry and exfiltration checks (and the encoded-run check) also read the decoded strings, so a payload written with JSON escapes (`\/`, `e`) or split across a cell's source lines is found, on the line it sits on.
+- `registry-redirect` reads `uv run pip ...`, `uvx`, `uv tool run`, a leading backslash (`\pip`) and notebook `!pip` / `%pip` forms.
+- A `.claude` directory (or any named path) that cannot be searched is reported as dropped with its cause, and the run exits 2 (not evaluable) or 3 (partial) instead of reading it as absent and clean.
+- The hook no longer trusts a `tool_name` found by text search when the response cannot be parsed: the name counts only if it is the single one in the input and sits directly in the outer object. Otherwise the model is told the output was not screened.
+- Hidden-text check: also finds a transparent colour, opacity below 0.05, `transform: scale(0)`, `content-visibility: hidden`, offsets of -1000 or further off-screen, the value of `<input type=hidden>`, a closed `<dialog>` and `<datalist>` options; tags with attributes up to 64 KiB are parsed (the cap was 2,000 characters).
+- The repository carries a `.publish-gate-allow` file naming the project's own tool term, so its
+  release checks read CLEAN without excusing anything else.
+
 ## 0.1.1 (2026-11-09)
 
 - Python 3.11 or newer is required (3.9 and 3.10 are end-of-life). CI tests 3.11 to 3.14 on `ubuntu-latest`.

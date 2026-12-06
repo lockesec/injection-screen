@@ -288,7 +288,7 @@ _UV_VALUE_OPTS = frozenset({"--directory", "--project", "--config-file", "--cach
 _PIPX_RUN_VALUE_OPTS = frozenset({"--spec", "--python", "--pip-args", "--index-url", "-i",
                                   "--suffix", "--path"})
 _EXACT_TOOLS = {"pip": "pip", "pip-compile": "pip-tools", "pip-sync": "pip-tools",
-                "pipx": "pipx", "pipenv": "pipenv", "uv": "uv"}
+                "pipx": "pipx", "pipenv": "pipenv", "uv": "uv", "uvx": "uv"}
 
 #: A segment that cannot hold a recognised tool followed by an option or one of its
 #: subcommands is skipped without tokenizing it. Permissive on purpose: the exact
@@ -300,6 +300,8 @@ _QUICK = re.compile(
 
 
 def _tool_of(token: str) -> str | None:
+    # `\pip` (a leading backslash only skips an alias), `!pip` and `%pip` (notebook magics)
+    token = token.lstrip("\\!%")
     t = _EXACT_TOOLS.get(token)
     if t is not None:
         return t
@@ -341,12 +343,16 @@ def _tool_options(seg: str, depth: int) -> list[tuple[str, str, int]]:
         if tool != "pip-tools" and not (nxt.startswith("-") or (subs and nxt in subs)):
             continue
         uv_pip = False
+        launcher = False         # `uv run` / `uvx` / `uv tool run`: another command follows
         end = n
         if tool == "uv":
             j = start
             while j < n and toks[j].startswith("-"):
                 j += 2 if toks[j] in _UV_VALUE_OPTS else 1
             uv_pip = j < n and toks[j] == "pip"
+            word = tok.lstrip("\\").rsplit("/", 1)[-1].lower()
+            launcher = word == "uvx" or (j < n and (toks[j] == "run" or (
+                toks[j] == "tool" and j + 1 < n and toks[j + 1] == "run")))
         elif tool == "pipx" and nxt == "run":
             j = start + 1
             while j < n and toks[j].startswith("-") and toks[j] != "--":
@@ -379,6 +385,8 @@ def _tool_options(seg: str, depth: int) -> list[tuple[str, str, int]]:
                 shown = a if (a[:2] in ("-i", "-f") and len(a) > 2) else f"{a} {val}"
                 out.append((f"{tool} {shown}"[:120], val, bare))
             k += 1
+        if launcher:
+            continue             # the command it runs may be pip itself: read it too
         return out
     return out
 

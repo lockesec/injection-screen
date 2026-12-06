@@ -26,6 +26,7 @@ been scanned.
 """
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from dataclasses import dataclass, field
@@ -96,6 +97,9 @@ class Enumeration:
         return iter((self.files, self.absent))
 
 
+_ABSENT = (FileNotFoundError, NotADirectoryError)
+
+
 def _drop(en, p, reason: str) -> None:
     en.dropped.append({"file": str(p), "reason": reason})
 
@@ -157,11 +161,23 @@ def collect(paths: list[Path], suffixes: tuple[str, ...] = TEXT_SUFFIXES, *,
     seen: set[str] = set()
     visited: set[str] = set()
     for p in paths:
-        if p.is_dir():
+        # explicit stat, not is_dir()/lexists(): those read "permission denied" as "not
+        # there", and a directory that cannot be searched is a gap, not an absence
+        try:
+            st = os.stat(p)
+        except _ABSENT:
+            st = None
+        except OSError as e:
+            if isinstance(e, PermissionError) or e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                _drop(en, p, f"cannot stat ({e.__class__.__name__}): "
+                              "a directory on the path is unreadable or the path is not accessible")
+                continue
+            st = None
+        if st is not None and stat.S_ISDIR(st.st_mode):
             en.scan_dirs.append(p)
             _walk(en, p, suffixes, seen, visited)
-        elif os.path.lexists(p):
-            _add_file(en, p, seen)
+        elif st is not None or os.path.islink(p):
+            _add_file(en, p, seen)          # a dangling link is dropped there, with its cause
         else:
             en.absent.append(p)
             if absent_is_dropped:
@@ -185,7 +201,6 @@ class MemoryDiscovery:
     dropped: list[dict] = field(default_factory=list)
 
 
-_ABSENT = (FileNotFoundError, NotADirectoryError)
 
 
 def discover_memory_dirs(claude_home: Path | None = None) -> MemoryDiscovery:
